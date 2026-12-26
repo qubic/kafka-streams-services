@@ -20,5 +20,6 @@ public class DeduplicationProperties {
     private boolean changeLogEnabled;
     private boolean cachingEnabled;
     private Map<Long, List<Range<Long>>> ignoredLogKeys;
+    private boolean failOnTimestampMismatch;
 
 }

@@ -16,17 +16,19 @@ public class DeduplicationProcessorSupplier implements ProcessorSupplier<String,
     private final Map<Long, List<Range<Long>>> ignoredKeys;
     private final MeterRegistry meterRegistry;
     private final Duration retention;
+    private final boolean failOnTimestampMismatch;
 
-    public DeduplicationProcessorSupplier(String storeName, Map<Long, List<Range<Long>>> ignoredKeys, Duration retention, MeterRegistry meterRegistry) {
+    public DeduplicationProcessorSupplier(String storeName, Map<Long, List<Range<Long>>> ignoredKeys, Duration retention, boolean failOnTimestampMismatch, MeterRegistry meterRegistry) {
         this.storeName = storeName;
         this.ignoredKeys = ignoredKeys;
         this.meterRegistry = meterRegistry;
         this.retention = retention;
+        this.failOnTimestampMismatch = failOnTimestampMismatch;
     }
 
     @Override
     public Processor<String, EventLog, String, EventLog> get() {
-        return new DeduplicationProcessor(storeName, ignoredKeys, retention, meterRegistry);
+        return new DeduplicationProcessor(storeName, ignoredKeys, retention, failOnTimestampMismatch, meterRegistry);
     }
 
 }
