@@ -30,6 +30,7 @@ public class DeduplicationProcessor implements Processor<String, EventLog, Strin
     private final String storeName;
     private final MeterRegistry meterRegistry;
     private final Duration retention;
+    private final boolean failOnTimestampMismatch;
 
     private ProcessorContext<String, EventLog> context;
     private WindowStore<String, String> stateStore;
@@ -40,13 +41,15 @@ public class DeduplicationProcessor implements Processor<String, EventLog, Strin
     private Counter duplicateCounter;
     private Counter uniqueCounter;
     private Counter tickCounter;
+    private Counter timestampMismatchCounter;
 
     private long lastTickNumber = -1;
 
-    public DeduplicationProcessor(String storeName, Map<Long, List<Range<Long>>> ignoredKeys, Duration retention, MeterRegistry meterRegistry) {
+    public DeduplicationProcessor(String storeName, Map<Long, List<Range<Long>>> ignoredKeys, Duration retention, boolean failOnTimestampMismatch, MeterRegistry meterRegistry) {
         this.storeName = storeName;
         this.meterRegistry = meterRegistry;
         this.retention = retention;
+        this.failOnTimestampMismatch = failOnTimestampMismatch;
         this.ignoredKeys = Objects.requireNonNullElseGet(ignoredKeys, Map::of);
         if (!this.ignoredKeys.isEmpty()) {
             log.info("Ignored key ranges: {}.", ignoredKeys);
@@ -77,6 +80,11 @@ public class DeduplicationProcessor implements Processor<String, EventLog, Strin
         this.tickCounter = Counter.builder("dedup.ticks.processed")
                 .tag("type", "event-logs")
                 .description("Total ticks processed")
+                .register(meterRegistry);
+
+        this.timestampMismatchCounter = Counter.builder("dedup.messages.timestamp.mismatch")
+                .tag("type", "event-logs")
+                .description("Duplicate messages that only differ in the timestamp from the message forwarded first")
                 .register(meterRegistry);
 
         log.info("DeduplicationProcessor initialized for store: [{}].", storeName);
@@ -142,19 +150,32 @@ public class DeduplicationProcessor implements Processor<String, EventLog, Strin
         return record;
     }
 
-    private static void validateAgainstStoredDuplicates(WindowStoreIterator<String> iterator, String dedupValue, EventLog event, String dedupKey, boolean ignore) {
+    private void validateAgainstStoredDuplicates(WindowStoreIterator<String> iterator, String dedupValue, EventLog event, String dedupKey, boolean ignore) {
         StringJoiner errors = new StringJoiner(", ");
+        boolean onlyTimestampsDiffer = true;
         while (iterator.hasNext()) {
             KeyValue<Long, String> value = iterator.next();
             if (!Strings.CS.equals(value.value, dedupValue)) {
                 errors.add(value.value);
+                onlyTimestampsDiffer &= Strings.CS.equals(withoutTimestamp(value.value), withoutTimestamp(dedupValue));
                 String msg = String.format("Invalid duplicate value: [%s] but expected [%s]. Event: %s.", value.value, dedupValue, event);
                 log.error(msg);
             }
         }
-        if (!ignore && errors.length() > 0) {
+        if (ignore || errors.length() == 0) {
+            return;
+        }
+        if (onlyTimestampsDiffer && !failOnTimestampMismatch) {
+            // It is the same event. Keep the one that was forwarded first and continue.
+            timestampMismatchCounter.increment();
+        } else {
             throw new IllegalStateException(String.format("Invalid duplicate(s). Key [%s], value [%s], others: [%s].", dedupKey, dedupValue, errors));
         }
+    }
+
+    // The timestamp is the last part of the dedup value.
+    private static String withoutTimestamp(String dedupValue) {
+        return StringUtils.substringBeforeLast(dedupValue, ":");
     }
 
     @Override

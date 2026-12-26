@@ -10,10 +10,13 @@ import org.apache.kafka.streams.state.WindowStore;
 import org.apache.kafka.streams.state.WindowStoreIterator;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.qubic.logs.dedup.model.EventLog;
 
 import java.time.Duration;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 
@@ -29,7 +32,7 @@ class DeduplicationProcessorTest {
     private final ProcessorContext<String, EventLog> context = mock();
     private final WindowStore<String, String> stateStore = mock();
     private final Map<Long, List<Range<Long>>> ignoredKeys = new HashMap<>();
-    private final DeduplicationProcessor processor = new DeduplicationProcessor("test-store", ignoredKeys, retention, metrics);
+    private final DeduplicationProcessor processor = new DeduplicationProcessor("test-store", ignoredKeys, retention, false, metrics);
 
     @BeforeEach
     void setUp() {
@@ -155,6 +158,72 @@ class DeduplicationProcessorTest {
 
         // Ensure we did not write to the store after detecting inconsistency
         verify(stateStore, never()).put(any(), any(), anyLong());
+    }
+
+    @Test
+    void process_givenDuplicateWithDifferentTimestampOnly_thenSkipAndCount() {
+        Record<String, EventLog> record = givenStoredDuplicate("100:1:3:digest:943920000");
+
+        processor.process(record);
+
+        verify(context, never()).forward(any());
+        verify(stateStore, never()).put(any(), any(), anyLong()); // the first message wins
+        assertThat(metrics.get("dedup.messages.duplicate").counter().count()).isEqualTo(1.0);
+        assertThat(metrics.get("dedup.messages.timestamp.mismatch").counter().count()).isEqualTo(1.0);
+    }
+
+    @Test
+    void process_givenDuplicateWithDifferentTimestampOnly_andFailOnTimestampMismatch_thenThrows() {
+        Record<String, EventLog> record = givenStoredDuplicate("100:1:3:digest:943920000");
+        DeduplicationProcessor strictProcessor = new DeduplicationProcessor("test-store", ignoredKeys, retention, true, metrics);
+        strictProcessor.init(context);
+
+        assertThatThrownBy(() -> strictProcessor.process(record))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Invalid duplicate");
+        assertThat(metrics.get("dedup.messages.timestamp.mismatch").counter().count()).isZero();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"101:1:3:digest:943920000", "100:2:3:digest:943920000", "100:1:4:digest:943920000", "100:1:3:other:943920000"})
+    void process_givenDuplicateWithDifferentTimestampAndContent_thenThrows(String storedValue) {
+        Record<String, EventLog> record = givenStoredDuplicate(storedValue);
+
+        assertThatThrownBy(() -> processor.process(record))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Invalid duplicate");
+        assertThat(metrics.get("dedup.messages.timestamp.mismatch").counter().count()).isZero();
+    }
+
+    @Test
+    void process_givenSeveralDuplicates_andOneWithDifferentContent_thenThrows() {
+        Record<String, EventLog> record = givenStoredDuplicate("100:2:3:digest:100123654", "100:1:3:digest:943920000");
+
+        assertThatThrownBy(() -> processor.process(record))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Invalid duplicate");
+    }
+
+    @Test
+    void process_givenIgnoredDuplicateWithDifferentTimestamp_thenSkipWithoutCounting() {
+        Record<String, EventLog> record = givenStoredDuplicate("100:1:3:digest:943920000");
+        ignoredKeys.put(123L, List.of(Range.of(2L, 2L)));
+
+        processor.process(record);
+
+        verify(context, never()).forward(any());
+        assertThat(metrics.get("dedup.messages.timestamp.mismatch").counter().count()).isZero();
+    }
+
+    private Record<String, EventLog> givenStoredDuplicate(String... storedValues) {
+        Iterator<String> values = List.of(storedValues).iterator();
+        WindowStoreIterator<String> iterator = mock();
+        when(iterator.hasNext()).thenAnswer(invocation -> values.hasNext());
+        when(iterator.next()).thenAnswer(invocation -> KeyValue.pair(666L, values.next()));
+        when(stateStore.fetch(eq("123:2"), any(), any())).thenReturn(iterator);
+
+        EventLog event = EventLog.builder().epoch(123).logId(2).tickNumber(100).index(1).type(3).logDigest("digest").timestamp(100123654).build();
+        return new Record<>("key", event, 1000L);
     }
 
     @Test

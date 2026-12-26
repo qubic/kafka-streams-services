@@ -40,6 +40,7 @@ public class DeduplicationTopology {
         log.info("Input topic: [{}]", properties.getInputTopic());
         log.info("Output topic: [{}]", properties.getOutputTopic());
         log.info("Retention duration: [{}]", properties.getRetentionDuration());
+        log.info("Fail on timestamp mismatch: [{}]", properties.isFailOnTimestampMismatch());
 
         // window store is not correct for this use case, but it solves the cleanup after retention
         StoreBuilder<WindowStore<String, String>> dedupStoreBuilder =
@@ -79,7 +80,7 @@ public class DeduplicationTopology {
 
         // Deduplication
         ProcessorSupplier<String, EventLog, String, EventLog> processorSupplier =
-                new DeduplicationProcessorSupplier(properties.getStoreName(), properties.getIgnoredLogKeys(), properties.getRetentionDuration(), meterRegistry);
+                new DeduplicationProcessorSupplier(properties.getStoreName(), properties.getIgnoredLogKeys(), properties.getRetentionDuration(), properties.isFailOnTimestampMismatch(), meterRegistry);
         KStream<String, EventLog> deduplicated = input.process(processorSupplier, properties.getStoreName());
 
         // Output stream
